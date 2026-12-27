@@ -1,6 +1,7 @@
 import datetime
 import argparse
 from pathlib import Path
+import sys
 import yaml
 import holidays
 from dateutil.relativedelta import relativedelta
@@ -11,16 +12,48 @@ RETIREMENT_AGE_M = 65
 RETIREMENT_AGE_W = 60
 HOURS_PER_WORK_DAY = 8
 
+class ConfigError(Exception):
+    """The configuration file cannot be read or holds invalid values."""
+
+def _as_date_str(value):
+    """YAML loads unquoted dates (birth_date: 1980-01-01) as date objects."""
+    if isinstance(value, datetime.date):
+        return value.strftime("%Y-%m-%d")
+    return str(value)
+
+def _parse_date(config, key):
+    try:
+        value = _as_date_str(config[key])
+        return datetime.datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError as e:
+        raise ConfigError(f"niepoprawna data w polu {key} (oczekiwany format YYYY-MM-DD)") from e
+
+def load_config():
+    """Returns the saved configuration or an empty dict if there is none."""
+    if not CONFIG_FILE.is_file():
+        return {}
+    try:
+        with open(CONFIG_FILE, "r", encoding='utf-8') as f:
+            config = yaml.safe_load(f) or {}
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        raise ConfigError(f"nie można odczytać {CONFIG_FILE}: {e}") from e
+    if not isinstance(config, dict):
+        raise ConfigError(f"{CONFIG_FILE} nie zawiera listy ustawień (klucz: wartość)")
+    return config
+
 def get_config(force_reconfigure=False):
     """
     Reads or creates and returns the configuration.
     If force_reconfigure is True, it prompts the user for all values,
     suggesting the current values as defaults.
     """
-    existing_config = {}
-    if CONFIG_FILE.is_file():
-        with open(CONFIG_FILE, "r", encoding='utf-8') as f:
-            existing_config = yaml.safe_load(f) or {}
+    try:
+        existing_config = load_config()
+    except ConfigError as e:
+        if not force_reconfigure:
+            raise
+        print(f"Pomijam uszkodzoną konfigurację: {e}")
+        existing_config = {}
 
     if not force_reconfigure and existing_config:
         return existing_config
@@ -30,7 +63,7 @@ def get_config(force_reconfigure=False):
     
     while True:
         try:
-            default = existing_config.get('birth_date', '')
+            default = _as_date_str(existing_config.get('birth_date', ''))
             prompt = f"Podaj datę urodzenia (YYYY-MM-DD) [{default}]: "
             birth_date_str = input(prompt) or default
             datetime.datetime.strptime(birth_date_str, "%Y-%m-%d")
@@ -40,7 +73,7 @@ def get_config(force_reconfigure=False):
     
     while True:
         try:
-            default = existing_config.get('work_start_date', '')
+            default = _as_date_str(existing_config.get('work_start_date', ''))
             prompt = f"Podaj datę rozpoczęcia pracy (YYYY-MM-DD) [{default}]: "
             work_start_date_str = input(prompt) or default
             datetime.datetime.strptime(work_start_date_str, "%Y-%m-%d")
@@ -49,7 +82,7 @@ def get_config(force_reconfigure=False):
             print("Niepoprawny format daty. Proszę użyć YYYY-MM-DD.")
 
     while True:
-        default = existing_config.get('gender', 'M')
+        default = str(existing_config.get('gender') or 'M')
         prompt = f"Podaj płeć (M/K) [{default}]: "
         gender = (input(prompt) or default).upper()
         if gender in ["M", "K"]:
@@ -102,6 +135,64 @@ def calculate_working_days(start_date, end_date):
         
     return working_days
 
+def compute(config, today):
+    """Calculates the summary for a given configuration and current date."""
+    birth_date = _parse_date(config, "birth_date")
+    work_start_date = _parse_date(config, "work_start_date")
+    gender = config["gender"]
+
+    # Use configured retirement age, with fallback for old configs
+    default_statutory_age = RETIREMENT_AGE_M if gender == 'M' else RETIREMENT_AGE_W
+    retirement_age = config.get("retirement_age", default_statutory_age)
+
+    try:
+        retirement_date = birth_date + relativedelta(years=retirement_age)
+    except (ValueError, OverflowError) as e:
+        raise ConfigError(f"niepoprawny wiek emerytalny: {retirement_age}") from e
+
+    if today >= retirement_date:
+        return {"retired": True, "retirement_date": retirement_date}
+
+    # Replicating shell script logic with precise datetime objects
+    days_to_retirement = (retirement_date - today).days
+    days_worked = max(0, (today - work_start_date).days)
+
+    total_work_period_days = (retirement_date - work_start_date).days
+    work_percentage = (days_worked / total_work_period_days) * 100 if total_work_period_days > 0 else 0
+
+    age_in_days = (today - birth_date).days
+    life_work_percentage = (days_worked / age_in_days) * 100 if age_in_days > 0 else 0
+
+    # The retirement day itself is not worked, hence the day before it.
+    working_days_left = calculate_working_days(today, retirement_date - datetime.timedelta(days=1))
+
+    return {
+        "retired": False,
+        "retirement_date": retirement_date,
+        "days_to_retirement": days_to_retirement,
+        "years_to_retirement": days_to_retirement / 365.25,  # More accurate than 365
+        "working_days_left": working_days_left,
+        "working_hours_left": working_days_left * HOURS_PER_WORK_DAY,
+        "days_worked": days_worked,
+        "years_worked": days_worked / 365.25,
+        "work_percentage": work_percentage,
+        "life_work_percentage": life_work_percentage,
+    }
+
+def print_summary(result):
+    if result["retired"]:
+        print("Gratulacje, jesteś już na emeryturze!")
+        return
+
+    print("\n--- Podsumowanie Twojej drogi do emerytury ---")
+    print(f"Data Twojej emerytury: {result['retirement_date'].strftime('%Y-%m-%d')}")
+    print(f"\nPozostało {result['days_to_retirement']} dni ({result['years_to_retirement']:.2f} lat(a)) do emerytury.")
+    print(f"W tym {result['working_days_left']} dni roboczych ({result['working_hours_left']:,} godzin roboczych).")
+
+    print(f"\nPracujesz już {result['days_worked']} dni ({result['years_worked']:.2f} lat(a)).")
+    print(f"Ukończono {result['work_percentage']:.2f}% planowanego okresu pracy.")
+    print(f"Praca stanowi {result['life_work_percentage']:.2f}% Twojego dotychczasowego życia.")
+
 def main():
     """Main function of the application."""
     parser = argparse.ArgumentParser(description="Oblicz dni do emerytury.")
@@ -114,54 +205,14 @@ def main():
 
     try:
         config = get_config(force_reconfigure=args.reconfigure)
-        
-        birth_date = datetime.datetime.strptime(config["birth_date"], "%Y-%m-%d").date()
-        work_start_date = datetime.datetime.strptime(config["work_start_date"], "%Y-%m-%d").date()
-        gender = config["gender"]
-
-        # Use configured retirement age, with fallback for old configs
-        default_statutory_age = RETIREMENT_AGE_M if gender == 'M' else RETIREMENT_AGE_W
-        retirement_age = config.get("retirement_age", default_statutory_age)
-        
-        retirement_date = birth_date + relativedelta(years=retirement_age)
-        
-        today = datetime.date.today()
-
-        if today >= retirement_date:
-            print("Gratulacje, jesteś już na emeryturze!")
-            return
-
-        # Replicating shell script logic with precise datetime objects
-        days_to_retirement = (retirement_date - today).days
-        years_to_retirement = days_to_retirement / 365.25  # More accurate than 365
-
-        days_worked = (today - work_start_date).days
-        years_worked = days_worked / 365.25
-        
-        total_work_period_days = (retirement_date - work_start_date).days
-        work_percentage = (days_worked / total_work_period_days) * 100 if total_work_period_days > 0 else 0
-
-        age_in_days = (today - birth_date).days
-        life_work_percentage = (days_worked / age_in_days) * 100 if age_in_days > 0 else 0
-
-        # New feature: calculating remaining working days
-        working_days_left = calculate_working_days(today, retirement_date)
-        working_hours_left = working_days_left * HOURS_PER_WORK_DAY
-        
-        # --- Output ---
-        print("\n--- Podsumowanie Twojej drogi do emerytury ---")
-        print(f"Data Twojej emerytury: {retirement_date.strftime('%Y-%m-%d')}")
-        print(f"\nPozostało {days_to_retirement} dni ({years_to_retirement:.2f} lat(a)) do emerytury.")
-        print(f"W tym {working_days_left} dni roboczych ({working_hours_left:,} godzin roboczych).")
-        
-        print(f"\nPracujesz już {days_worked} dni ({years_worked:.2f} lat(a)).")
-        print(f"Ukończono {work_percentage:.2f}% planowanego okresu pracy.")
-        print(f"Praca stanowi {life_work_percentage:.2f}% Twojego dotychczasowego życia.")
-
-    except (TypeError, KeyError, AttributeError) as e:
-        print(f"Błąd w pliku konfiguracyjnym: {e}. Uruchom program z flagą --reconfigure, aby go naprawić.")
+        print_summary(compute(config, datetime.date.today()))
+    except (ConfigError, TypeError, KeyError, AttributeError) as e:
+        print(f"Błąd w pliku konfiguracyjnym: {e}. Uruchom program z flagą --reconfigure, aby go naprawić.",
+              file=sys.stderr)
+        sys.exit(1)
     except Exception as e:
-        print(f"Wystąpił nieoczekiwany błąd: {e}")
+        print(f"Wystąpił nieoczekiwany błąd: {e}", file=sys.stderr)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
