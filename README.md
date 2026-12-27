@@ -39,6 +39,18 @@ dni-do-emerytury
 
 Przy pierwszym uruchomieniu zostaniesz poproszony o podanie daty urodzenia, daty rozpoczęcia pracy, płci oraz docelowego wieku emerytalnego. Dane te zostaną zapisane w pliku `~/.config/dni-do-emerytury.yaml`.
 
+### Wynik w JSON
+
+```bash
+dni-do-emerytury --json
+```
+
+Wypisuje te same liczby w formacie JSON, np. do skryptów lub paska stanu: `retired`, `retirement_date`,
+`days_to_retirement`, `years_to_retirement`, `working_days_left`, `working_hours_left`, `days_worked`,
+`years_worked`, `work_percentage`, `life_work_percentage`. Po przejściu na emeryturę zwracane są tylko
+`retired` i `retirement_date`. Flaga nie pyta o dane - konfiguracja musi już istnieć (w przeciwnym razie
+komunikat trafia na stderr, a kod wyjścia to 1).
+
 ### Ponowna konfiguracja
 
 Aby zmienić ustawienia, użyj flagi `--reconfigure`:

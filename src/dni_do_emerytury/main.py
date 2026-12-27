@@ -1,5 +1,6 @@
 import datetime
 import argparse
+import json
 from pathlib import Path
 import sys
 import yaml
@@ -193,10 +194,20 @@ def print_summary(result):
     print(f"Ukończono {result['work_percentage']:.2f}% planowanego okresu pracy.")
     print(f"Praca stanowi {result['life_work_percentage']:.2f}% Twojego dotychczasowego życia.")
 
+def print_json(result):
+    data = dict(result, retirement_date=result["retirement_date"].isoformat())
+    print(json.dumps(data, indent=2))
+
 def main():
     """Main function of the application."""
     parser = argparse.ArgumentParser(description="Oblicz dni do emerytury.")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        '--json',
+        action='store_true',
+        help='Wypisz wyniki w formacie JSON (wymaga zapisanej konfiguracji).'
+    )
+    mode.add_argument(
         '--reconfigure',
         action='store_true',
         help='Uruchom ponowną konfigurację programu.'
@@ -204,8 +215,19 @@ def main():
     args = parser.parse_args()
 
     try:
-        config = get_config(force_reconfigure=args.reconfigure)
-        print_summary(compute(config, datetime.date.today()))
+        if args.json:
+            # Never prompt here: stdout has to stay machine readable.
+            config = load_config()
+            if not config:
+                print("Brak konfiguracji. Uruchom program raz bez flagi --json.", file=sys.stderr)
+                sys.exit(1)
+        else:
+            config = get_config(force_reconfigure=args.reconfigure)
+        result = compute(config, datetime.date.today())
+        if args.json:
+            print_json(result)
+        else:
+            print_summary(result)
     except (ConfigError, TypeError, KeyError, AttributeError) as e:
         print(f"Błąd w pliku konfiguracyjnym: {e}. Uruchom program z flagą --reconfigure, aby go naprawić.",
               file=sys.stderr)
